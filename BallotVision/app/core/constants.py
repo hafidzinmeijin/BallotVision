@@ -17,6 +17,21 @@ CANDIDATES = (
     "Candidate D",
 )
 
+AI_CANDIDATES = (
+    {
+        "name": "Muhammad Hafidzin",
+        "party": "Party A",
+    },
+    {
+        "name": "Muhammad Ruzaiman",
+        "party": "Party B",
+    },
+    {
+        "name": "Muhammad Haziq",
+        "party": "Party C",
+    },
+)
+
 PAGES = (
     {
         "id": "dashboard",
@@ -28,7 +43,7 @@ PAGES = (
         "id": "scan",
         "nav": "Scan Ballots",
         "title": "Scan Ballots",
-        "subtitle": "Import ballot images and run a simulated processing workflow.",
+        "subtitle": "Import and classify sample ballot images using MobileNetV2.",
     },
     {
         "id": "review",
@@ -40,7 +55,7 @@ PAGES = (
         "id": "results",
         "nav": "Vote Results",
         "title": "Vote Results",
-        "subtitle": "View simulated vote totals for this demonstration session.",
+        "subtitle": "View AI-assisted and manually verified sample ballot results.",
     },
     {
         "id": "audit",
