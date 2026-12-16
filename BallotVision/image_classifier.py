@@ -1,3 +1,4 @@
+
 import torch
 from PIL import Image
 from torchvision.models import mobilenet_v2, MobileNet_V2_Weights
@@ -12,7 +13,7 @@ class ImageClassifier:
         self.preprocess = self.weights.transforms()
         self.categories = self.weights.meta["categories"]
 
-    def classify(self, image_path, top_k=5):
+    def classify(self, image_path, top_k=3):
         image = Image.open(image_path).convert("RGB")
 
         input_tensor = self.preprocess(image)

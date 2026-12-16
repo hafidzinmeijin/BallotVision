@@ -85,13 +85,12 @@ class ClassificationChart(_ChartBase):
         total = sum(item[1] for item in self.slices) or 1
         size = min(self.width() * 0.52, self.height() - 24)
         rect = QRectF(18, (self.height() - size) / 2, size, size)
+        if not any(item[1] for item in self.slices):
+            painter.setBrush(GRID)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(rect)
+
         start = 90 * 16
-        for _name, value, color in self.slices:
-            span = int(value / total * 360 * 16)
-            painter.setBrush(color)
-            painter.setPen(QPen(NAVY, 3))
-            painter.drawPie(rect, start, -span)
-            start -= span
 
         hole = QRectF(rect.center().x() - size * 0.22, rect.center().y() - size * 0.22, size * 0.44, size * 0.44)
         painter.setBrush(NAVY)
@@ -99,7 +98,7 @@ class ClassificationChart(_ChartBase):
         painter.drawEllipse(hole)
         painter.setPen(TEXT)
         painter.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
-        painter.drawText(hole, Qt.AlignmentFlag.AlignCenter, "Demo\nmix")
+        painter.drawText(hole, Qt.AlignmentFlag.AlignCenter, "Sample\nBallots")
 
         legend_x = rect.right() + 18
         y = rect.center().y() - 36
@@ -128,7 +127,7 @@ class CandidateBarChart(_ChartBase):
             return
         max_votes = max(item["votes"] for item in self.candidates) or 1
         top = 12
-        left = 128
+        left = 180
         right = self.width() - 64
         row_h = (self.height() - 24) / len(self.candidates)
         for index, item in enumerate(self.candidates):

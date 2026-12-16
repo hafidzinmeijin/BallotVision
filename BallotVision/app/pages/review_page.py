@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
+    QComboBox,
 )
 
 from app.widgets.ballot_preview import SimulatedBallotView
@@ -41,7 +42,7 @@ class ReviewPage(QScrollArea):
 
         root.addWidget(
             NoticeBar(
-                "Every ballot, mark, confidence score, and decision on this page is simulated.",
+                "For demonstration only. Includes AI predictions on sample ballots and fictional demo records.",
                 "warning",
             )
         )
@@ -62,7 +63,12 @@ class ReviewPage(QScrollArea):
 
     def _build_queue(self) -> Card:
         card = Card()
-        card.layout.addWidget(SectionTitle("Flagged ballot queue", "Demo subset of the 42 flagged ballots"))
+        card.layout.addWidget(
+    SectionTitle(
+        "Review decision",
+        "Inspect the ballot and confirm only a single clear cross."
+    )
+)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search ballot ID or flag reason")
         self.search.textChanged.connect(self.refresh)
@@ -100,7 +106,7 @@ class ReviewPage(QScrollArea):
 
     def _build_detail(self) -> Card:
         card = Card()
-        card.layout.addWidget(SectionTitle("Ballot inspection", "Painted sample ballot — not a camera capture"))
+        card.layout.addWidget(SectionTitle("Ballot inspection", "Inspect uploaded or simulated ballot images"))
         self.preview = SimulatedBallotView()
         card.layout.addWidget(self.preview, 1)
 
@@ -135,6 +141,32 @@ class ReviewPage(QScrollArea):
             self.decision_buttons[text] = button
             decisions.addWidget(button)
         card.layout.addLayout(decisions)
+
+        self.candidate_label = QLabel("Verified candidate")
+        card.layout.addWidget(self.candidate_label)
+
+        self.candidate_combo = QComboBox()
+
+        self.candidate_combo.addItem("Select candidate", None)
+
+        self.candidate_combo.addItem(
+            "Muhammad Hafidzin — Party A",
+            "Muhammad Hafidzin"
+        )
+
+        self.candidate_combo.addItem(
+            "Muhammad Ruzaiman — Party B",
+            "Muhammad Ruzaiman"
+        )
+
+        self.candidate_combo.addItem(
+            "Muhammad Haziq — Party C",
+            "Muhammad Haziq"
+        )
+
+        card.layout.addWidget(self.candidate_combo)
+
+        
 
         self.notes = QPlainTextEdit()
         self.notes.setPlaceholderText("Optional reviewer notes")
@@ -181,6 +213,7 @@ class ReviewPage(QScrollArea):
                 selected_row = index
         if rows:
             self.table.selectRow(selected_row)
+            self.selected_id = rows[selected_row]["id"]
             self._apply_ballot(rows[selected_row])
         else:
             self.selected_id = None
@@ -193,26 +226,103 @@ class ReviewPage(QScrollArea):
             self.selected_id = rows[row]["id"]
             self._apply_ballot(rows[row])
 
+   
     def _apply_ballot(self, ballot: dict | None) -> None:
+
         self.preview.set_ballot(ballot)
+
+        is_ai = bool(ballot and ballot.get("ai_generated"))
+
+        self.candidate_label.setVisible(is_ai)
+        self.candidate_combo.setVisible(is_ai)
+        self.candidate_combo.setCurrentIndex(0)
+
+        # Restore previously verified candidate
+        if is_ai:
+            verified = ballot.get("verified_candidate")
+
+            if verified:
+                index = self.candidate_combo.findData(verified)
+
+                if index >= 0:
+                    self.candidate_combo.setCurrentIndex(index)
+
+        # Reset review decision buttons
+        self.decision_group.setExclusive(False)
+
+        for button in self.decision_buttons.values():
+            button.setChecked(False)
+
+        self.decision_group.setExclusive(True)
+
         if not ballot:
             self.meta_id.setText("Ballot ID: —")
             self.meta_reason.setText("Flag reason: —")
             self.confidence.set_kind("neutral", "Confidence —")
             self.status_badge.set_kind("neutral", "No selection")
             self.notes.clear()
+            self._sync_decision_styles()
             return
-        self.meta_id.setText(f"Ballot ID: {ballot['id']}  ·  Detected (simulated): {ballot.get('detected', '—')}")
-        self.meta_reason.setText(f"Flag reason: {ballot['reason']}")
-        self.confidence.set_kind("warning", f"Confidence {ballot['confidence']}%")
-        kind = "success" if ballot["status"] == "Reviewed" else "warning"
-        self.status_badge.set_kind(kind, ballot["status"])
-        self.notes.setPlainText(ballot.get("notes", ""))
-        for button in self.decision_buttons.values():
-            button.setChecked(False)
+
+        detected = ballot.get("detected", "—")
+
+        if is_ai:
+            detection_type = "AI detected"
+        else:
+            detection_type = "Detected (simulated)"
+
+        self.meta_id.setText(
+            f"Ballot ID: {ballot['id']}  ·  "
+            f"{detection_type}: {detected}"
+        )
+
+        self.meta_reason.setText(
+            f"Flag reason: {ballot['reason']}"
+        )
+
+        self.confidence.set_kind(
+            "warning",
+            f"Confidence {ballot['confidence']}%"
+        )
+
+        kind = (
+            "success"
+            if ballot["status"] == "Reviewed"
+            else "warning"
+        )
+
+        display_status = ballot["status"]
+
+        if is_ai and ballot["status"] == "Reviewed":
+
+            final_result = ballot.get("final_result")
+
+            if final_result == "VALID":
+                kind = "success"
+                display_status = "Reviewed - VALID"
+
+            elif final_result == "INVALID":
+                kind = "danger"
+                display_status = "Reviewed - INVALID"
+
+        self.status_badge.set_kind(
+            kind,
+            display_status
+        )
+
+        self.notes.setPlainText(
+            ballot.get("notes", "")
+        )
+
         if ballot.get("decision") in self.decision_buttons:
-            self.decision_buttons[ballot["decision"]].setChecked(True)
+            self.decision_buttons[
+                ballot["decision"]
+            ].setChecked(True)
+
         self._sync_decision_styles()
+
+        
+       
 
     def _sync_decision_styles(self) -> None:
         for button in self.decision_buttons.values():
@@ -226,29 +336,99 @@ class ReviewPage(QScrollArea):
                 return text
         return None
 
+    
     def _submit(self) -> None:
+
         if not self.selected_id:
-            QMessageBox.warning(self, "No ballot selected", "Choose a ballot from the queue first.")
+            QMessageBox.warning(
+                self,
+                "No ballot selected",
+                "Choose a ballot from the queue first."
+            )
             return
+
+        ballot = next(
+            (
+                item for item in self.store.data["flagged"]
+                if item["id"] == self.selected_id
+            ),
+            None
+        )
+
+        if ballot is None:
+            return
+
+        if ballot["status"] == "Reviewed":
+            QMessageBox.warning(
+                self,
+                "Already reviewed",
+                "This ballot has already been reviewed."
+            )
+            return
+
         decision = self._current_decision()
+
         if not decision:
             QMessageBox.warning(
                 self,
                 "Decision required",
-                "Select Confirm Detected Mark, Mark as Rejected, or Send for Further Review.",
+                "Please select a review decision."
             )
             return
-        if self.store.settings().get("require_reviewer_confirmation", True):
+
+        verified_candidate = None
+
+        if ballot.get("ai_generated"):
+
+            if decision == "Confirm Detected Mark":
+
+                verified_candidate = (
+                    self.candidate_combo.currentData()
+                )
+
+                if not verified_candidate:
+                    QMessageBox.warning(
+                        self,
+                        "Candidate required",
+                        "Please select the verified candidate."
+                    )
+                    return
+
+        if self.store.settings().get(
+            "require_reviewer_confirmation", True
+        ):
+            confirmation_text = (
+    f"Submit {decision} for {self.selected_id}?"
+)
+
+        if ballot.get("ai_generated") and decision == "Confirm Detected Mark":
+
+            confirmation_text += (
+        f"\n\nVerified candidate: {verified_candidate}"
+        "\n\nPlease confirm that you have inspected "
+        "the sample ballot and verified exactly one "
+        "clear cross with no other voting marks."
+    )
+
             answer = QMessageBox.question(
-                self,
-                "Confirm review",
-                f"Submit “{decision}” for {self.selected_id}?\n\nThis is a simulated officer decision.",
-            )
+            self,
+    "Confirm review",
+    confirmation_text
+)
+
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        self.store.submit_review(self.selected_id, decision, self.notes.toPlainText().strip())
+
+        self.store.submit_review(
+            self.selected_id,
+            decision,
+            self.notes.toPlainText().strip(),
+            verified_candidate=verified_candidate
+        )
+
         QMessageBox.information(
             self,
             "Review recorded",
-            f"{self.selected_id} updated in the demo queue and prototype audit log.",
+            "The review decision has been recorded."
         )
+

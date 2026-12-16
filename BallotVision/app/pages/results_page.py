@@ -37,13 +37,16 @@ class ResultsPage(QScrollArea):
         self.root.setContentsMargins(28, 18, 28, 28)
         self.root.setSpacing(16)
 
-        notice = NoticeBar("SIMULATED RESULTS — NOT OFFICIAL", "error")
+        notice = NoticeBar("AI SAMPLE BALLOT RESULTS — NOT OFFICIAL","warning")
+        
+        
+        
         self.root.addWidget(notice)
 
         stats = QGridLayout()
         stats.setHorizontalSpacing(12)
         stats.setVerticalSpacing(12)
-        self.total = StatCard("Total Ballots Counted", "0")
+        self.total = StatCard("Total Ballots Processed", "0")
         self.valid = StatCard("Valid Votes", "0")
         self.rejected = StatCard("Rejected Ballots", "0")
         self.pending = StatCard("Pending Reviews", "0")
@@ -72,16 +75,34 @@ class ResultsPage(QScrollArea):
         middle = QHBoxLayout()
         middle.setSpacing(12)
         table_card = Card()
-        table_card.layout.addWidget(SectionTitle("Candidate Vote Summary", "Fictional totals for supervisor demonstration"))
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Candidate", "Votes", "Share of valid votes"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table_card.layout.addWidget(SectionTitle("Candidate Vote Summary", "Vote totals from AI-classified sample ballots"))
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Candidate","Party","Votes","Vote Share"])      
+        
+        header = self.table.horizontalHeader()
+
+        header.setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+
+        header.setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+
+        header.setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents
+        )
+
+        header.setSectionResizeMode(
+            3, QHeaderView.ResizeMode.ResizeToContents
+        )
+
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
         table_card.layout.addWidget(self.table)
-        middle.addWidget(table_card, 2)
+        middle.addWidget(table_card, 3)
 
         self.bar_card = Card()
         self.bar_card.layout.addWidget(SectionTitle("Horizontal comparison", "Visual share of simulated valid votes"))
@@ -107,27 +128,67 @@ class ResultsPage(QScrollArea):
                 old.deleteLater()
         holder.addWidget(widget)
 
+    
     def refresh(self) -> None:
-        stats = self.store.data["stats"]
+
+        data = self.store.get_ai_results()
+
+        stats = data["stats"]
         valid = stats["valid"] or 1
-        self.total.set_value(format_number(stats["total_processed"]))
-        self.valid.set_value(format_number(stats["valid"]))
-        self.rejected.set_value(format_number(stats["rejected"]))
-        self.pending.set_value(format_number(stats["pending_reviews"]))
 
-        candidates = self.store.data["candidates"]
+        self.total.set_value(
+            format_number(stats["total_processed"])
+        )
+
+        self.valid.set_value(
+            format_number(stats["valid"])
+        )
+
+        self.rejected.set_value(
+            format_number(stats["rejected"])
+        )
+
+        self.pending.set_value(
+            format_number(stats["pending_reviews"])
+        )
+
+        candidates = data["candidates"]
+
         self.table.setRowCount(len(candidates))
-        for row, item in enumerate(candidates):
-            share = item["votes"] / valid * 100
-            values = [item["name"], format_number(item["votes"]), format_percent(share)]
-            for column, value in enumerate(values):
-                table_item = QTableWidgetItem(value)
-                if column > 0:
-                    table_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table.setItem(row, column, table_item)
 
-        self._replace(self.bar_holder, candidate_bar_chart(candidates))
-        classification = self.store.data["classification"]
+        for row, item in enumerate(candidates):
+
+            share = item["votes"] / valid * 100
+
+            values = [
+                item["name"],
+                item["party"],
+                format_number(item["votes"]),
+                format_percent(share),
+            ]
+
+            for column, value in enumerate(values):
+
+                table_item = QTableWidgetItem(value)
+
+                if column > 0:
+                    table_item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignCenter
+                    )
+
+                self.table.setItem(
+                    row,
+                    column,
+                    table_item
+                )
+
+        self._replace(
+            self.bar_holder,
+            candidate_bar_chart(candidates)
+        )
+
+        classification = data["classification"]
+
         self._replace(
             self.class_holder,
             classification_chart(
@@ -136,6 +197,7 @@ class ResultsPage(QScrollArea):
                 classification["needs_review"],
             ),
         )
+
 
     def _export_csv(self) -> None:
         path, _filter = QFileDialog.getSaveFileName(

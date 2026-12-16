@@ -11,6 +11,7 @@ import copy
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import result
 
 from PySide6.QtCore import QObject, Signal
 
@@ -231,6 +232,7 @@ def build_sample_data() -> dict:
         "flagged": flagged,
         "audit": audit,
         "imported": [],
+        "ai_ballots": {},
         "notifications": [
             {
                 "title": "Recognition engine",
@@ -415,15 +417,419 @@ class Store(QObject):
         )
         self.changed.emit()
 
-    def submit_review(self, ballot_id: str, decision: str, notes: str) -> None:
+
+    def record_ai_ballot(
+        self,
+        image_path: str,
+        result: dict
+    ) -> str:
+
+        image_path = str(Path(image_path).resolve())
+
+        records = self._data["ai_ballots"]
+
+        # Prevent counting the same image twice
+        if image_path in records:
+            return records[image_path]["id"]
+
+        boxes = result["boxes"]
+
+        status = result["status"]
+
+        reason = result.get("reason","No reason provided.")
+    
+    
+                
+    
+        
+
+        candidate = None
+        party = None
+
+        if status == "VALID":
+            candidate = result["selected_candidate"]
+            party = result["selected_party"]
+
+        # Send uncertain ballots to the review queue
+        if status == "NEEDS REVIEW":
+
+            ballot_id = self.add_ai_flagged_ballot(
+                image_path,
+                result
+            )
+
+        else:
+
+            self._data["ballot_counter"] += 1
+
+            ballot_id = (
+                f"BLT-{self._data['ballot_counter']}"
+            )
+
+        records[image_path] = {
+    "id": ballot_id,
+    "image_path": image_path,
+    "status": status,
+    "reason": reason,
+    "candidate": candidate,
+    "party": party,
+    "boxes": copy.deepcopy(boxes),
+    "time": datetime.now(),
+}
+
+        self.add_audit(
+            user="System",
+            action="AI classified sample ballot",
+            related=ballot_id,
+            event_type="AI Classification",
+            status="Completed",
+            detail=(
+    f"Image: {Path(image_path).name}. "
+    f"Result: {status}. "
+    f"Reason: {reason} "
+    f"Candidate: {candidate or 'None'}. "
+    f"Party: {party or 'None'}."
+),
+        )
+
+        self.changed.emit()
+
+        return ballot_id
+
+
+    def get_ai_results(self) -> dict:
+
+        candidates = [
+            {
+                "name": "Muhammad Hafidzin",
+                "party": "Party A",
+                "votes": 0,
+            },
+            {
+                "name": "Muhammad Ruzaiman",
+                "party": "Party B",
+                "votes": 0,
+            },
+            {
+                "name": "Muhammad Haziq",
+                "party": "Party C",
+                "votes": 0,
+            },
+        ]
+
+        stats = {
+            "total_processed": 0,
+            "valid": 0,
+            "rejected": 0,
+            "flagged": 0,
+            "pending_reviews": 0,
+        }
+
+        reviewed_ballots = {
+            ballot["id"]: ballot
+            for ballot in self._data["flagged"]
+            if ballot.get("ai_generated")
+        }
+
+        for record in self._data["ai_ballots"].values():
+
+            stats["total_processed"] += 1
+
+            status = record["status"]
+            candidate = record["candidate"]
+
+            # Use the officer's final decision
+            # when human verification is completed
+            reviewed = reviewed_ballots.get(record["id"])
+
+            if reviewed and reviewed["status"] == "Reviewed":
+
+                status = reviewed.get(
+                    "final_result",
+                    status
+                )
+
+                candidate = reviewed.get(
+                    "verified_candidate"
+                )
+
+            if status == "VALID":
+
+                stats["valid"] += 1
+
+                for item in candidates:
+
+                    if item["name"] == candidate:
+
+                        item["votes"] += 1
+                        break
+
+            elif status == "INVALID":
+
+                stats["rejected"] += 1
+
+            elif status == "NEEDS REVIEW":
+
+                stats["flagged"] += 1
+                stats["pending_reviews"] += 1
+
+        return {
+            "stats": stats,
+            "candidates": candidates,
+            "classification": {
+                "valid": stats["valid"],
+                "rejected": stats["rejected"],
+                "needs_review": stats["pending_reviews"],
+            },
+        }
+
+
+
+    def add_ai_flagged_ballot(
+        self,
+        image_path: str,
+        result: dict
+    ) -> str:
+
+        image_path = str(Path(image_path).resolve())
+
+        # Prevent duplicate entries for the same image
+        for ballot in self._data["flagged"]:
+            if ballot.get("image_path") == image_path:
+                return ballot["id"]
+
+        boxes = result["boxes"]
+
+        reasons = []
+
+        if any(box["label"] == "uncertain" for box in boxes):
+         reasons.append("Unclear or incomplete cross")
+
+        if any(box["label"] == "invalid_symbol" for box in boxes):
+            reasons.append("Non-cross symbol detected")
+
+        if any(box["confidence"] < 70 for box in boxes):
+            reasons.append("Low AI confidence")
+
+        if not reasons:
+         reasons.append(
+        result.get(
+            "reason",
+            "Manual verification required"
+        )
+    )
+
+        boxes = result["boxes"]
+
+        reasons = []
+
+        if any(box["label"] == "uncertain" for box in boxes):
+            reasons.append("Unclear or incomplete cross")
+
+        if any(box["label"] == "invalid_symbol" for box in boxes):
+            reasons.append("Non-cross symbol detected")
+
+        if any(box["confidence"] < 70 for box in boxes):
+            reasons.append("Low AI confidence")
+
+        if not reasons:
+            reasons.append(
+                result.get(
+                    "reason",
+                    "Manual verification required"
+                )
+            )
+
+        confidence = round(
+            min(box["confidence"] for box in boxes),
+            2
+        )
+
+        crosses = [
+            box for box in boxes
+            if box["label"] == "cross"
+        ]
+
+        detected = (
+            crosses[0]["candidate"]
+            if len(crosses) == 1
+            else "Undetermined"
+        )
+
+        crosses = [
+    box for box in boxes
+    if box["label"] == "cross"
+]
+
+        detected = (
+            crosses[0]["candidate"]
+    if len(crosses) == 1
+    else "Undetermined"
+        )
+
+        self._data["ballot_counter"] += 1
+
+        ballot_id = f"BLT-{self._data['ballot_counter']}"
+
+        ballot = {
+            "id": ballot_id,
+            "batch": "BATCH-AI",
+            "reason": " / ".join(reasons) or "Manual verification required",
+            "confidence": confidence,
+            "status": "Pending Review",
+            "detected": detected,
+            "notes": "",
+            "image_path": image_path,
+            "boxes": copy.deepcopy(boxes),
+            "ai_generated": True,
+            "simulated": True,
+        }
+
+        self._data["flagged"].insert(0, ballot)
+
+        self.add_audit(
+            user="System",
+            action="AI flagged ballot for review",
+            related=ballot_id,
+            event_type="Flagged Ballot",
+            status="Completed",
+            detail=(
+                f"Image: {Path(image_path).name}. "
+                f"Reason: {ballot['reason']}. "
+                f"Confidence: {confidence}%."
+            ),
+        )
+
+        self.message.emit(
+            f"{ballot_id} added to the review queue.",
+            "warning",
+        )
+
+        self.changed.emit()
+
+        return ballot_id
+
+
+        
+    def submit_review(
+        self,
+        ballot_id: str,
+        decision: str,
+        notes: str,
+        verified_candidate: str | None = None
+    ) -> None:
+
         target = None
+
         for ballot in self._data["flagged"]:
             if ballot["id"] == ballot_id:
                 target = ballot
                 break
+
         if target is None:
-            self.message.emit("Select a ballot before submitting a review.", "error")
+            self.message.emit(
+                "Select a ballot before submitting a review.",
+                "error"
+            )
             return
+
+
+
+        # Prevent repeated review submissions
+        if target["status"] == "Reviewed":
+            return
+
+        # Handle AI-generated sample ballots separately
+        if target.get("ai_generated"):
+
+            if decision == "Confirm Detected Mark":
+
+                candidates = {
+                    box["candidate"]: box["party"]
+                    for box in target["boxes"]
+                }
+
+                if verified_candidate not in candidates:
+                    self.message.emit(
+                        "Select a valid candidate.",
+                        "error"
+                    )
+                    return
+
+                target["verified_candidate"] = verified_candidate
+
+                target["verified_party"] = candidates[
+                    verified_candidate
+                ]
+
+                target["final_result"] = "VALID"
+                target["status"] = "Reviewed"
+
+            elif decision == "Mark as Rejected":
+
+                target["verified_candidate"] = None
+                target["verified_party"] = None
+                target["final_result"] = "INVALID"
+                target["status"] = "Reviewed"
+
+            elif decision == "Send for Further Review":
+
+                target["verified_candidate"] = None
+                target["verified_party"] = None
+                target["final_result"] = "NEEDS REVIEW"
+                target["status"] = "Pending Review"
+
+            else:
+                return
+
+            target["decision"] = decision
+            target["notes"] = notes
+
+            self.add_audit(
+                user="Sahira",
+                action=decision,
+                related=ballot_id,
+                event_type="Review Decision",
+                status="Completed",
+                detail=(
+                    f"Sample ballot result: "
+                    f"{target['final_result']}. "
+                    f"Candidate: "
+                    f"{target['verified_candidate'] or 'None'}. "
+                    f"Party: "
+                    f"{target['verified_party'] or 'None'}. "
+                    f"Notes: {notes or 'None'}"
+                ),
+            )
+
+            self.message.emit(
+                f"Review recorded for {ballot_id}.",
+                "success"
+            )
+
+            self.changed.emit()
+            return
+
+        # Keep demonstration ballots pending
+        # when further review is requested
+        if decision == "Send for Further Review":
+
+            target["status"] = "Pending Review"
+            target["decision"] = decision
+            target["notes"] = notes
+
+            self.add_audit(
+                user="Sahira",
+                action=decision,
+                related=ballot_id,
+                event_type="Review Decision",
+                status="Completed",
+                detail=f"Further review requested. Notes: {notes}",
+            )
+
+            self.changed.emit()
+            return
+
 
         was_pending = target["status"] == "Pending Review"
         target["status"] = "Reviewed"

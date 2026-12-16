@@ -1,0 +1,19 @@
+# Python environment
+.venv/
+__pycache__/
+*.pyc
+
+# Generated datasets
+/BallotVision/dataset/
+/BallotVision/dataset_v2/
+
+# Old AI models
+/BallotVision/models/ballot_model.pth
+/BallotVision/models/ballot_model_v1.pth
+
+# Keep original template for dataset generation
+!/BallotVision/dataset/
+/BallotVision/dataset/*
+!/BallotVision/dataset/images/
+/BallotVision/dataset/images/*
+!/BallotVision/dataset/images/01_empty_all_boxes.png

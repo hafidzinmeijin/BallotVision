@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from image_classifier import ImageClassifier
+from ballot_classifier import BallotClassifier
 from app.widgets.components import Card, SectionTitle
 
 
@@ -287,7 +287,7 @@ class ScanPage(QScrollArea):
         ai_card.layout.addWidget(
             SectionTitle(
                 "AI Image Classification",
-                "Run a pretrained image classification model"
+                "Detect clear crosses, uncertain marks and invalid symbols"
             )
         )
 
@@ -302,7 +302,8 @@ class ScanPage(QScrollArea):
         self.model_combo = QComboBox()
 
         self.model_combo.addItem(
-            "MobileNetV2"
+        "MobileNetV2 - BallotVision V2"
+
         )
 
         model_row.addWidget(
@@ -552,7 +553,7 @@ class ScanPage(QScrollArea):
             )
 
             # Load pretrained model
-            self.classifier = ImageClassifier()
+            self.classifier = BallotClassifier()
 
             self.status_label.setText(
                 "MobileNetV2 loaded successfully."
@@ -583,6 +584,8 @@ class ScanPage(QScrollArea):
                 True
             )
 
+    
+    
     def _classify_selected(self) -> None:
 
         item = self.file_list.currentItem()
@@ -611,61 +614,180 @@ class ScanPage(QScrollArea):
 
             return
 
-        # Load AI model
-
         if not self._load_classifier():
             return
 
         try:
 
-            self.classify_button.setEnabled(
-                False
-            )
+            self.classify_button.setEnabled(False)
 
             self.status_label.setText(
-                "AI is analyzing the image..."
+                "AI is analyzing the ballot..."
             )
 
-            # Run model
+            # Analyse the ballot using MobileNetV2 V2
 
-            results = self.classifier.classify(
+            result = self.classifier.classify_ballot(
+                image_path
+            )
+
+            status = result["status"]
+
+            reason = result.get(
+                "reason",
+                "No reason provided."
+            )
+
+            candidate = (
+                result["selected_candidate"] or "None"
+            )
+
+            party = (
+                result["selected_party"] or "None"
+            )
+
+            # Display pending verification
+
+            if status == "NEEDS REVIEW":
+
+                candidate = "Pending verification"
+                party = "Pending verification"
+
+            # Record ballot in the Store
+
+            ballot_id = self.store.record_ai_ballot(
                 image_path,
-                top_k=5
+                result
             )
 
-            # Build result text
+            # Status colours
 
-            result_lines = []
+            status_colors = {
+                "VALID": "#16a34a",
+                "INVALID": "#dc2626",
+                "NEEDS REVIEW": "#d97706",
+            }
 
-            for index, result in enumerate(
-                results,
+            color = status_colors.get(
+                status,
+                "#666666"
+            )
+
+            # Detection labels
+
+            detection_labels = {
+                "empty": "EMPTY",
+                "cross": "CLEAR CROSS",
+                "uncertain": "UNCLEAR CROSS",
+                "invalid_symbol": "INVALID SYMBOL",
+            }
+
+            detection_colors = {
+                "empty": "#94a3b8",
+                "cross": "#16a34a",
+                "uncertain": "#d97706",
+                "invalid_symbol": "#dc2626",
+            }
+
+            # Build result display
+
+            result_lines = [
+                "<b>BALLOTVISION AI V2 RESULT</b>",
+                "",
+                f"<b>Ballot ID:</b> {ballot_id}",
+                f'<b>Status:</b> '
+                f'<span style="color:{color};">'
+                f'<b>{status}</b></span>',
+                f"<b>Selected Candidate:</b> {candidate}",
+                f"<b>Selected Party:</b> {party}",
+                f"<b>Reason:</b> {reason}",
+                "",
+                "<b>Voting Box Analysis:</b>",
+                "",
+            ]
+
+            for index, box in enumerate(
+                result["boxes"],
                 start=1
             ):
 
-                label = result["label"]
+                name = box["candidate"]
+                box_party = box["party"]
 
-                confidence = result[
-                    "confidence"
-                ]
+                raw_label = box["label"]
+
+                label = detection_labels.get(
+                    raw_label,
+                    raw_label.upper()
+                )
+
+                label_color = detection_colors.get(
+                    raw_label,
+                    "#94a3b8"
+                )
+
+                confidence = box["confidence"]
 
                 result_lines.append(
-                    f"{index}. {label} "
-                    f"— {confidence:.2f}%"
+                    f"<b>{index}. {name}</b>"
                 )
 
-            result_text = (
-                "<b>Top predictions:</b><br><br>"
-                + "<br>".join(
-                    result_lines
+                result_lines.append(
+                    f"Party: {box_party}"
                 )
+
+                result_lines.append(
+                    f'Detection: '
+                    f'<span style="color:{label_color};">'
+                    f'<b>{label}</b></span>'
+                )
+
+                result_lines.append(
+                    f"Confidence: {confidence:.2f}%"
+                )
+
+                result_lines.append("")
+
+            # Human verification message
+
+            if status == "NEEDS REVIEW":
+
+                result_lines.append(
+                    '<span style="color:#d97706;">'
+                    '<b>Manual verification required.</b> '
+                    'Please check the Review page.'
+                    '</span>'
+                )
+
+            elif status == "INVALID":
+
+                result_lines.append(
+                    '<span style="color:#dc2626;">'
+                    '<b>Sample ballot classified as invalid.</b>'
+                    '</span>'
+                )
+
+            elif status == "VALID":
+
+                result_lines.append(
+                    '<span style="color:#16a34a;">'
+                    '<b>One clear cross detected.</b>'
+                    '</span>'
+                )
+
+            result_lines.append("")
+
+            result_lines.append(
+                "<i>AI prediction on a sample ballot. "
+                "Not an official election result.</i>"
             )
 
             self.results_label.setText(
-                result_text
+                "<br>".join(result_lines)
             )
 
             self.status_label.setText(
-                "Classification completed successfully."
+                f"Ballot analysis completed: {status}"
             )
 
         except Exception as error:
@@ -673,20 +795,19 @@ class ScanPage(QScrollArea):
             QMessageBox.critical(
                 self,
                 "Classification Error",
-                "The image could not be classified.\n\n"
+                "The ballot could not be classified.\n\n"
                 f"{error}"
             )
 
             self.status_label.setText(
                 "Classification failed."
-
             )
 
         finally:
 
-            self.classify_button.setEnabled(
-                True
-            )
+            self.classify_button.setEnabled(True)
+
+
 
     # =============================================================
     # REFRESH
