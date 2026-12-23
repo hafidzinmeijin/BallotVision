@@ -1,121 +1,130 @@
-"""Simulated vote totals with CSV and summary export."""
+"""Constituency-scoped unofficial candidate results."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
-    QScrollArea,
-    QTableWidget,
-    QTableWidgetItem,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from app.core.candidates import leading_record
 from app.core.utils import format_number, format_percent
 from app.services.export_service import export_results_csv, export_results_summary
-from app.widgets.charts import candidate_bar_chart, classification_chart
-from app.widgets.components import Card, NoticeBar, SectionTitle, StatCard
+from app.widgets.candidate_rows import CandidateList, sort_candidates
+from app.widgets.charts import candidate_bar_chart
+from app.widgets.components import Card, EmptyState, NoticeBar, SectionTitle, StatCard
+from app.widgets.location_bar import LocationBar
 
 
-class ResultsPage(QScrollArea):
+class ResultsPage(QWidget):
+    navigate = Signal(str)
+
     def __init__(self, store, parent=None) -> None:
         super().__init__(parent)
         self.store = store
-        self.setWidgetResizable(True)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setObjectName("pageScroll")
+        self.setObjectName("pageBody")
+        self.root = QVBoxLayout(self)
+        self.root.setContentsMargins(24, 8, 24, 10)
+        self.root.setSpacing(6)
 
-        body = QWidget()
-        body.setObjectName("pageBody")
-        self.setWidget(body)
-        self.root = QVBoxLayout(body)
-        self.root.setContentsMargins(28, 18, 28, 28)
-        self.root.setSpacing(16)
+        self.scope_notice = NoticeBar("", "error")
+        self.root.addWidget(self.scope_notice)
+        scope_row = QHBoxLayout()
+        self.scope_label = QLabel("")
+        self.scope_label.setObjectName("mutedLabel")
+        self.scope_switch = QPushButton("Return to selected constituency")
+        self.scope_switch.setObjectName("ghostButton")
+        self.scope_switch.clicked.connect(lambda: self.store.set_data_scope("legacy"))
+        scope_row.addWidget(self.scope_label, 1)
+        scope_row.addWidget(self.scope_switch)
+        self.root.addLayout(scope_row)
+        self.location = LocationBar()
+        self.location.location_changed.connect(self.store.set_demo_location)
+        self.root.addWidget(self.location)
 
-        notice = NoticeBar("AI SAMPLE BALLOT RESULTS — NOT OFFICIAL","warning")
-        
-        
-        
-        self.root.addWidget(notice)
+        self.empty = EmptyState(
+            "No results for this constituency",
+            "Totals are not copied between DUN seats. Open Johor N.01 Buloh Kasap for the seeded demo, or import ballots here.",
+            "Import ballot image",
+        )
+        self.empty.action.clicked.connect(lambda: self.navigate.emit("scan"))
+        self.root.addWidget(self.empty)
 
-        stats = QGridLayout()
-        stats.setHorizontalSpacing(12)
-        stats.setVerticalSpacing(12)
-        self.total = StatCard("Total Ballots Processed", "0")
-        self.valid = StatCard("Valid Votes", "0")
-        self.rejected = StatCard("Rejected Ballots", "0")
-        self.pending = StatCard("Pending Reviews", "0")
-        for column, card in enumerate((self.total, self.valid, self.rejected, self.pending)):
+        self.content = QWidget()
+        content = QVBoxLayout(self.content)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(6)
+
+        self.stats_wrap = QWidget()
+        stats = QGridLayout(self.stats_wrap)
+        stats.setContentsMargins(0, 0, 0, 0)
+        stats.setHorizontalSpacing(6)
+        stats.setVerticalSpacing(0)
+        self.total = StatCard("Scope total", "0", "This constituency only", icon="layers")
+        self.valid = StatCard("Valid votes", "0", "Used for percentages", icon="shield", icon_color="#34D399")
+        self.rejected = StatCard("Rejected", "0", "Not in percentages", icon="alert", icon_color="#FB7185")
+        self.candidate_count = StatCard("Candidates", "0", "Fictional demo roster", icon="about")
+        self.leader = StatCard("Leading", "—", "Unofficial only", icon="shield", icon_color="#22D3EE")
+        for column, card in enumerate((self.total, self.valid, self.rejected, self.candidate_count, self.leader)):
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            card.layout.setContentsMargins(10, 8, 10, 8)
+            card.layout.setSpacing(4)
             stats.addWidget(card, 0, column)
-            stats.setColumnStretch(column, 1)
-        self.root.addLayout(stats)
+        content.addWidget(self.stats_wrap)
 
-        actions = QHBoxLayout()
-        refresh = QPushButton("Refresh Results")
-        refresh.clicked.connect(self.refresh)
+        self.review_row = QWidget()
+        actions = QHBoxLayout(self.review_row)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
+        self.review_action = QPushButton("Review remaining flags")
+        self.review_action.clicked.connect(lambda: self.navigate.emit("review"))
+        actions.addWidget(self.review_action, 0)
+        actions.addStretch(1)
+        content.addWidget(self.review_row)
+
+        split = QHBoxLayout()
+        split.setSpacing(8)
+        list_card = Card()
+        list_card.layout.setContentsMargins(10, 8, 10, 8)
+        list_card.layout.setSpacing(4)
+        list_card.layout.addWidget(
+            SectionTitle("Candidates", "Highest votes first · fictional names · % of valid votes")
+        )
+        self.candidate_list = CandidateList(scrollable=True, dense=True)
+        list_card.layout.addWidget(self.candidate_list, 1)
+        split.addWidget(list_card, 3)
+        self.bar_card = Card()
+        self.bar_card.layout.setContentsMargins(10, 8, 10, 8)
+        self.bar_card.layout.setSpacing(4)
+        self.bar_card.layout.addWidget(SectionTitle("Vote comparison", "Updates when Negeri or DUN changes"))
+        self.bar_holder = QVBoxLayout()
+        self.bar_holder.setContentsMargins(0, 0, 0, 0)
+        self.bar_holder.setSpacing(0)
+        self.bar_card.layout.addLayout(self.bar_holder, 1)
+        split.addWidget(self.bar_card, 2)
+        content.addLayout(split, 1)
+
+        export_row = QHBoxLayout()
+        export_row.setContentsMargins(0, 4, 0, 0)
+        export_row.setSpacing(8)
+        note = QLabel("Exports stay unofficial. No official winner is declared.")
+        note.setObjectName("mutedLabel")
+        note.setWordWrap(True)
+        export_summary = QPushButton("Export summary")
+        export_summary.clicked.connect(self._export_summary)
         export_csv = QPushButton("Export CSV")
         export_csv.setObjectName("primaryButton")
         export_csv.clicked.connect(self._export_csv)
-        export_summary = QPushButton("Export Summary")
-        export_summary.clicked.connect(self._export_summary)
-        actions.addWidget(refresh)
-        actions.addWidget(export_csv)
-        actions.addWidget(export_summary)
-        actions.addStretch()
-        note = QLabel("Exports include a simulated-results notice. No winner is declared.")
-        note.setObjectName("mutedLabel")
-        actions.addWidget(note)
-        self.root.addLayout(actions)
-
-        middle = QHBoxLayout()
-        middle.setSpacing(12)
-        table_card = Card()
-        table_card.layout.addWidget(SectionTitle("Candidate Vote Summary", "Vote totals from AI-classified sample ballots"))
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Candidate","Party","Votes","Vote Share"])      
-        
-        header = self.table.horizontalHeader()
-
-        header.setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
-        )
-
-        header.setSectionResizeMode(
-            1, QHeaderView.ResizeMode.ResizeToContents
-        )
-
-        header.setSectionResizeMode(
-            2, QHeaderView.ResizeMode.ResizeToContents
-        )
-
-        header.setSectionResizeMode(
-            3, QHeaderView.ResizeMode.ResizeToContents
-        )
-
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setAlternatingRowColors(True)
-        table_card.layout.addWidget(self.table)
-        middle.addWidget(table_card, 3)
-
-        self.bar_card = Card()
-        self.bar_card.layout.addWidget(SectionTitle("Horizontal comparison", "Visual share of simulated valid votes"))
-        self.bar_holder = QVBoxLayout()
-        self.bar_card.layout.addLayout(self.bar_holder, 1)
-        middle.addWidget(self.bar_card, 3)
-        self.root.addLayout(middle, 1)
-
-        class_card = Card()
-        class_card.layout.addWidget(SectionTitle("Ballot classification summary", "Valid, rejected, and still in review"))
-        self.class_holder = QVBoxLayout()
-        class_card.layout.addLayout(self.class_holder, 1)
-        self.root.addWidget(class_card)
+        export_row.addWidget(note, 1)
+        export_row.addWidget(export_summary, 0, Qt.AlignmentFlag.AlignVCenter)
+        export_row.addWidget(export_csv, 0, Qt.AlignmentFlag.AlignVCenter)
+        content.addLayout(export_row)
+        self.root.addWidget(self.content, 1)
 
         self.store.changed.connect(self.refresh)
         self.refresh()
@@ -128,97 +137,122 @@ class ResultsPage(QScrollArea):
                 old.deleteLater()
         holder.addWidget(widget)
 
-    
     def refresh(self) -> None:
-
-        data = self.store.get_ai_results()
-
-        stats = data["stats"]
-        valid = stats["valid"] or 1
-
-        self.total.set_value(
-            format_number(stats["total_processed"])
-        )
-
-        self.valid.set_value(
-            format_number(stats["valid"])
-        )
-
-        self.rejected.set_value(
-            format_number(stats["rejected"])
-        )
-
-        self.pending.set_value(
-            format_number(stats["pending_reviews"])
-        )
-
-        candidates = data["candidates"]
-
-        self.table.setRowCount(len(candidates))
-
-        for row, item in enumerate(candidates):
-
-            share = item["votes"] / valid * 100
-
-            values = [
-                item["name"],
-                item["party"],
-                format_number(item["votes"]),
-                format_percent(share),
-            ]
-
-            for column, value in enumerate(values):
-
-                table_item = QTableWidgetItem(value)
-
-                if column > 0:
-                    table_item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignCenter
-                    )
-
-                self.table.setItem(
-                    row,
-                    column,
-                    table_item
-                )
-
-        self._replace(
-            self.bar_holder,
-            candidate_bar_chart(candidates)
-        )
-
-        classification = data["classification"]
-
-        self._replace(
-            self.class_holder,
-            classification_chart(
-                classification["valid"],
-                classification["rejected"],
-                classification["needs_review"],
-            ),
-        )
-
+        election = self.store.data.get("election", {})
+        supervisor_scope = self.store.data.get("active_data_scope") == "supervisor_demo"
+        self.location.setVisible(not supervisor_scope)
+        self.scope_label.setVisible(supervisor_scope)
+        self.scope_switch.setVisible(supervisor_scope)
+        if supervisor_scope:
+            self.scope_label.setText(
+                "DEMO ELECTION · DEMO-NEGERI-01 / DEMO-DUN-01 · Fictional assignments only"
+            )
+        else:
+            self.location.apply_election(election)
+        kind = election.get("data_kind", "none")
+        has_data = supervisor_scope or kind in {"prototype_demo", "imported_session"}
+        self.empty.setVisible(not has_data)
+        self.content.setVisible(has_data)
+        if not has_data:
+            return
+        stats = self.store.data["stats"]
+        aggregate_demo = self.store.data.get("aggregate_demo")
+        pending = stats["pending_reviews"]
+        if aggregate_demo:
+            result_stats = aggregate_demo["stats"]
+            records = sort_candidates(aggregate_demo["candidates"])
+            total = result_stats["aggregate_total"]
+            valid = result_stats["valid"]
+            rejected = result_stats["rejected"]
+            notice = aggregate_demo["label"] + " Percentages use aggregate valid votes; this is not an SPR return."
+            self.total.set_hint("Illustrative aggregate sum; not an individual ballot count")
+            self.valid.set_hint("Illustrative aggregate only")
+            self.rejected.set_hint("Illustrative aggregate only")
+            leader = leading_record(records)
+        else:
+            records = sort_candidates(self.store.data["candidates"])
+            total = stats["total_processed"]
+            valid = stats["valid"]
+            rejected = stats["rejected"]
+            notice = (
+                "DEMO individual ballot ledger results. Percentages use validated DEMO vote records; "
+                "these fictional assignments are not SPR data."
+                if supervisor_scope
+                else "Individual ballot ledger results. Percentages use vote records; "
+                "this is not an SPR return."
+            )
+            self.total.set_hint(
+                "Distinct supervisor DEMO ballot records"
+                if supervisor_scope
+                else "Distinct ballot records in this constituency"
+            )
+            self.valid.set_hint("Derived from individual vote records")
+            self.rejected.set_hint("Rejected ballot records")
+            leader = leading_record(records) if pending == 0 else None
+        notice_label = self.scope_notice.findChild(QLabel, "noticeText")
+        if notice_label:
+            notice_label.setText(notice)
+        self.total.set_value(format_number(total))
+        self.valid.set_value(format_number(valid))
+        self.rejected.set_value(format_number(rejected))
+        self.candidate_count.set_value(str(len(records)))
+        self.review_row.setVisible(pending > 0)
+        self.review_action.setText(f"Review {pending} flagged ballot(s)")
+        if leader:
+            share = leader["vote_count"] / valid * 100 if valid else 0
+            self.leader.set_value(leader["candidate_name"])
+            self.leader.set_hint(f"{format_percent(share)} of valid votes · unofficial")
+        elif pending:
+            self.leader.set_value("Not declared")
+            self.leader.set_hint("Reviews outstanding")
+        else:
+            self.leader.set_value("Not declared")
+            self.leader.set_hint("Incomplete or tied")
+        self.candidate_list.set_records(records, valid)
+        self._replace(self.bar_holder, candidate_bar_chart(records))
 
     def _export_csv(self) -> None:
         path, _filter = QFileDialog.getSaveFileName(
             self,
-            "Export simulated results",
+            "Export unofficial results",
             "ballotvision_simulated_results.csv",
             "CSV files (*.csv)",
         )
         if not path:
             return
-        export_results_csv(path, self.store.data)
+        data = dict(self.store.data)
+        data["candidates"] = sort_candidates(self.store.data["candidates"])
+        if self.store.data.get("active_data_scope") == "supervisor_demo":
+            data["aggregate_demo"] = None
+            data["election"] = {
+                "name": "Supervisor-approved DEMO Election",
+                "negeri": "DEMO-NEGERI-01",
+                "dun": "DEMO-DUN-01",
+                "dun_code": "DEMO-DUN-01",
+                "data_kind": "supervisor_demo",
+            }
+        export_results_csv(path, data)
         self.store.record_export("results CSV", path)
 
     def _export_summary(self) -> None:
         path, _filter = QFileDialog.getSaveFileName(
             self,
-            "Export simulated summary",
+            "Export unofficial summary",
             "ballotvision_simulated_summary.txt",
             "Text files (*.txt)",
         )
         if not path:
             return
-        export_results_summary(path, self.store.data)
+        data = dict(self.store.data)
+        data["candidates"] = sort_candidates(self.store.data["candidates"])
+        if self.store.data.get("active_data_scope") == "supervisor_demo":
+            data["aggregate_demo"] = None
+            data["election"] = {
+                "name": "Supervisor-approved DEMO Election",
+                "negeri": "DEMO-NEGERI-01",
+                "dun": "DEMO-DUN-01",
+                "dun_code": "DEMO-DUN-01",
+                "data_kind": "supervisor_demo",
+            }
+        export_results_summary(path, data)
         self.store.record_export("results summary", path)

@@ -1,183 +1,155 @@
-"""Election overview with sample metrics, charts, and system status."""
+"""Officer overview: constituency, workload, and the next required action."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QScrollArea,
+    QPushButton,
+    QSizePolicy,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from app.core.utils import format_number
-from app.widgets.charts import candidate_bar_chart, classification_chart
-from app.widgets.components import Card, NoticeBar, SectionTitle, StatCard, StatusBadge
+from app.core.utils import format_number, format_percent
+from app.widgets.candidate_rows import CandidateList
+from app.widgets.charts import activity_chart
+from app.widgets.components import Card, EmptyState, SectionTitle, StatCard, aligned_item, style_data_table
+from app.widgets.location_bar import LocationBar
 
 
-class DashboardPage(QScrollArea):
+class DashboardPage(QWidget):
+    navigate = Signal(str)
+
     def __init__(self, store, parent=None) -> None:
         super().__init__(parent)
         self.store = store
-        self.setWidgetResizable(True)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setObjectName("pageScroll")
-
-        body = QWidget()
-        body.setObjectName("pageBody")
-        self.setWidget(body)
-        self.root = QVBoxLayout(body)
-        self.root.setContentsMargins(28, 18, 28, 28)
-        self.root.setSpacing(16)
-
-        self.root.addWidget(
-            NoticeBar( "AI-assisted sample ballot results. Not official election results.",
-    "info")
+        self.setObjectName("pageBody")
+        self.root = QVBoxLayout(self)
+        self.root.setContentsMargins(24, 10, 24, 12)
+        self.root.setSpacing(8)
+        self.location = LocationBar()
+        self.location.location_changed.connect(self.store.set_demo_location)
+        self.root.addWidget(self.location)
+        scope_row = QHBoxLayout()
+        self.scope_label = QLabel("Selected constituency data")
+        self.scope_label.setObjectName("mutedLabel")
+        self.scope_switch = QPushButton("Return to selected constituency")
+        self.scope_switch.setObjectName("ghostButton")
+        self.scope_switch.clicked.connect(lambda: self.store.set_data_scope("legacy"))
+        scope_row.addWidget(self.scope_label, 1)
+        scope_row.addWidget(self.scope_switch)
+        self.root.addLayout(scope_row)
+        self.metrics = self._build_metrics()
+        self.root.addWidget(self.metrics)
+        self.root.addWidget(self._build_action_row())
+        self.candidate_card = Card()
+        header = QHBoxLayout()
+        header.addWidget(
+            SectionTitle("Candidate vote overview"),
+            1,
         )
-
-        stats_row = QGridLayout()
-        stats_row.setHorizontalSpacing(12)
-        
-        self.card_total = StatCard(
-            "Total Ballots Processed",
-            "0",
-            "Classified sample ballots"
+        self.results_link = QPushButton("Open full results")
+        self.results_link.setObjectName("ghostButton")
+        self.results_link.clicked.connect(lambda: self.navigate.emit("results"))
+        header.addWidget(self.results_link, 0, Qt.AlignmentFlag.AlignRight)
+        self.candidate_card.layout.addLayout(header)
+        self.candidate_scope = QLabel()
+        self.candidate_scope.setObjectName("mutedLabel")
+        self.candidate_scope.setWordWrap(True)
+        self.candidate_card.layout.addWidget(self.candidate_scope)
+        self.candidate_list = CandidateList()
+        self.candidate_card.layout.addWidget(self.candidate_list)
+        self.root.addWidget(self.candidate_card)
+        self.overview = self._build_overview()
+        self.root.addLayout(self.overview, 1)
+        self.empty = EmptyState(
+            "No ballots for this constituency",
+            "Demonstration figures exist only for Johor N.01 Buloh Kasap. "
+            "Other DUN seats stay empty until you import images here.",
+            "Import ballot image",
         )
-
-        self.card_valid = StatCard(
-            "Valid Ballots",
-            "0",
-            "Accepted sample votes"
-        )
-
-        self.card_flagged = StatCard(
-            "Pending Reviews",
-            "0",
-            "Need officer verification"
-        )
-
-        self.card_accuracy = StatCard(
-            "Rejected Ballots",
-            "0",
-            "Invalid or manually rejected"
-        )
-
-        for column, card in enumerate(
-            (self.card_total, self.card_valid, self.card_flagged, self.card_accuracy)
-        ):
-            stats_row.addWidget(card, 0, column)
-            stats_row.setColumnStretch(column, 1)
-        self.root.addLayout(stats_row)
-
-        charts = QHBoxLayout()
-        charts.setSpacing(12)
-        self.activity_card = Card()
-        self.activity_card.layout.addWidget(
-            SectionTitle(
-                "Candidate Vote Comparison",
-                "Vote totals from classified sample ballots"
-            )
-        )
-        self.activity_holder = QVBoxLayout()
-        self.activity_card.layout.addLayout(self.activity_holder, 1)
-        self.class_card = Card()
-        self.class_card.layout.addWidget(SectionTitle("Ballot Classification", "Valid, rejected, and needs review"))
-        self.class_holder = QVBoxLayout()
-        self.class_card.layout.addLayout(self.class_holder, 1)
-        charts.addWidget(self.activity_card, 3)
-        charts.addWidget(self.class_card, 2)
-        self.root.addLayout(charts, 1)
-
-        bottom = QHBoxLayout()
-        bottom.setSpacing(12)
-
-        table_card = Card()
-        table_card.layout.addWidget(
-            SectionTitle(
-                "Recent Ballot Processing",
-                "Latest AI classification and review results"
-            )
-        )
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels([
-            "Ballot ID",
-            "Time",
-            "Candidate",
-            "Party",
-            "Source",
-            "Status"
-        ])
-        header = self.table.horizontalHeader()
-
-        header.setSectionResizeMode(
-            QHeaderView.ResizeMode.ResizeToContents
-        )
-
-        header.setSectionResizeMode(
-            2, QHeaderView.ResizeMode.Stretch
-        )
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        self.table.setMinimumHeight(220)
-        table_card.layout.addWidget(self.table)
-        bottom.addWidget(table_card, 3)
-
-        status_card = Card()
-        status_card.layout.addWidget(SectionTitle("System Status", "Prototype health checks"))
-        self.status_grid = QGridLayout()
-        self.status_grid.setHorizontalSpacing(12)
-        self.status_grid.setVerticalSpacing(14)
-        self._status_rows = []
-        rows = (
-            ("Image Input", "Supported", "success"),
-            ("Recognition Engine", "MobileNetV2", "info"),
-            ("Audit Log", "Available", "success"),
-            ("Data Storage", "In Memory", "warning"),
-            ("Model Evaluation", "Pending", "warning"),
-        )
-        
-        for index, (label, value, kind) in enumerate(rows):
-            name = QLabel(label)
-            name.setObjectName("mutedLabel")
-            badge = StatusBadge(value, kind)
-
-            self.status_grid.addWidget(
-                name, index, 0
-            )
-
-            self.status_grid.addWidget(
-                badge,
-                index,
-                1,
-                Qt.AlignmentFlag.AlignRight
-            )
-
-        note = QLabel(
-            "MobileNetV2 is integrated for sample ballot "
-            "classification. The model loads when classification "
-            "is requested. Uncertain ballots require human verification."
-        )
-
-        note.setObjectName("hintLabel")
-        note.setWordWrap(True)
-
-        status_card.layout.addLayout(self.status_grid)
-        status_card.layout.addWidget(note)
-        status_card.layout.addStretch()
-
-        bottom.addWidget(status_card, 2)
-        self.root.addLayout(bottom)
-
-
-
+        self.empty.action.clicked.connect(lambda: self.navigate.emit("scan"))
+        self.empty.setVisible(False)
+        self.root.addWidget(self.empty, 1)
         self.store.changed.connect(self.refresh)
         self.refresh()
+
+    def _build_metrics(self) -> QWidget:
+        wrap = QWidget()
+        stats_row = QGridLayout(wrap)
+        stats_row.setContentsMargins(0, 0, 0, 0)
+        stats_row.setHorizontalSpacing(10)
+        self.card_total = StatCard("Ledger ballots", "0", icon="layers", icon_color="#22D3EE")
+        self.card_valid = StatCard("Ledger valid votes", "0", icon="shield", icon_color="#34D399")
+        self.card_flagged = StatCard("Ledger pending", "0", icon="alert", icon_color="#FBBF24")
+        for column, card in enumerate((self.card_total, self.card_valid, self.card_flagged)):
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            stats_row.addWidget(card, 0, column)
+            stats_row.setColumnStretch(column, 1)
+        return wrap
+
+    def _build_action_row(self) -> QFrame:
+        row = QFrame()
+        row.setObjectName("compactStatus")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(10)
+        self.status_note = QLabel()
+        self.status_note.setObjectName("mutedLabel")
+        self.status_note.setWordWrap(True)
+        self.primary_action = QPushButton("Review flagged ballots")
+        self.primary_action.setObjectName("primaryButton")
+        self.primary_action.clicked.connect(self._run_primary)
+        self.secondary_action = QPushButton("Import image")
+        self.secondary_action.setObjectName("ghostButton")
+        self.secondary_action.clicked.connect(lambda: self.navigate.emit("scan"))
+        layout.addWidget(self.status_note, 1)
+        layout.addWidget(self.secondary_action)
+        layout.addWidget(self.primary_action)
+        self._primary_target = "review"
+        return row
+
+    def _build_overview(self) -> QHBoxLayout:
+        charts = QHBoxLayout()
+        charts.setSpacing(10)
+        self.activity_card = Card()
+        self.activity_card.layout.addWidget(SectionTitle("Activity overview"))
+        self.activity_scope = QLabel()
+        self.activity_scope.setObjectName("mutedLabel")
+        self.activity_scope.setWordWrap(True)
+        self.activity_card.layout.addWidget(self.activity_scope)
+        self.activity_holder = QVBoxLayout()
+        self.activity_card.layout.addLayout(self.activity_holder, 1)
+        self.events_card = Card()
+        self.events_card.layout.addWidget(
+            SectionTitle("Recent Activity", "Recorded work at this location")
+        )
+        self.events_table = QTableWidget(0, 3)
+        self.events_table.setHorizontalHeaderLabels(["Event / Activity", "Officer", "Time"])
+        self.events_table.setObjectName("activityTable")
+        style_data_table(self.events_table)
+        header = self.events_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.events_table.setColumnWidth(1, 120)
+        self.events_table.setColumnWidth(2, 84)
+        self.events_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.events_empty = QLabel("No events for this constituency yet.")
+        self.events_empty.setObjectName("mutedLabel")
+        self.events_card.layout.addWidget(self.events_table, 1)
+        self.events_card.layout.addWidget(self.events_empty)
+        charts.addWidget(self.activity_card, 3)
+        charts.addWidget(self.events_card, 2)
+        return charts
+
+    def _run_primary(self) -> None:
+        self.navigate.emit(self._primary_target)
 
     def _replace_chart(self, holder: QVBoxLayout, widget: QWidget) -> None:
         while holder.count():
@@ -187,125 +159,97 @@ class DashboardPage(QScrollArea):
                 old.deleteLater()
         holder.addWidget(widget)
 
-    
     def refresh(self) -> None:
-
-        # Get AI sample ballot statistics
-
-        data = self.store.get_ai_results()
-
-        stats = data["stats"]
-
-        self.card_total.set_value(
-            format_number(stats["total_processed"])
-        )
-
-        self.card_valid.set_value(
-            format_number(stats["valid"])
-        )
-
-        self.card_flagged.set_value(
-            format_number(stats["pending_reviews"])
-        )
-
-        self.card_accuracy.set_value(
-            format_number(stats["rejected"])
-        )
-
-        # Candidate vote comparison chart
-
-        self._replace_chart(
-            self.activity_holder,
-            candidate_bar_chart(data["candidates"])
-        )
-
-        # Ballot classification chart
-
-        classification = data["classification"]
-
-        self._replace_chart(
-            self.class_holder,
-            classification_chart(
-                classification["valid"],
-                classification["rejected"],
-                classification["needs_review"],
-            ),
-        )
-
-        # Retrieve recorded AI sample ballots
-
-        records = list(
-            self.store.data["ai_ballots"].values()
-        )
-
-        # Show the latest classified ballots first
-
-        records.sort(
-            key=lambda record: record["time"],
-            reverse=True
-        )
-
-        # Retrieve human verification decisions
-
-        reviewed_ballots = {
-            ballot["id"]: ballot
-            for ballot in self.store.data["flagged"]
-            if ballot.get("ai_generated")
-        }
-
-        # Display the latest 10 records
-
-        records = records[:10]
-
-        self.table.setRowCount(len(records))
-
-        for row, record in enumerate(records):
-
-            status = record["status"]
-            candidate = record["candidate"]
-            party = record["party"]
-            source = "AI"
-
-            reviewed = reviewed_ballots.get(
-                record["id"]
+        election = self.store.data["election"]
+        supervisor_scope = self.store.data.get("active_data_scope") == "supervisor_demo"
+        self.location.setVisible(not supervisor_scope)
+        self.scope_label.setVisible(supervisor_scope)
+        self.scope_switch.setVisible(supervisor_scope)
+        if supervisor_scope:
+            self.scope_label.setText(
+                "DEMO ELECTION · Automatically identified from the complete candidate slate · Not official SPR data"
             )
+        else:
+            self.location.apply_election(election)
+        kind = election.get("data_kind", "none")
+        has_data = supervisor_scope or kind in {"prototype_demo", "imported_session"}
+        self.metrics.setVisible(has_data)
+        self.candidate_card.setVisible(has_data)
+        self.activity_card.setVisible(has_data)
+        self.events_card.setVisible(has_data)
+        self.empty.setVisible(not has_data)
+        if not has_data:
+            self.status_note.setText("Select Johor N.01 for the seeded demo, or import an image for this DUN.")
+            self.primary_action.setText("Import ballot image")
+            self._primary_target = "scan"
+            self.secondary_action.setVisible(False)
+            self.card_total.set_value("0")
+            self.card_valid.set_value("0")
+            self.card_flagged.set_value("0")
+            return
 
-            # Apply the final human verification result
+        self.secondary_action.setVisible(True)
+        stats = self.store.data["stats"]
+        aggregate_demo = self.store.data.get("aggregate_demo")
+        total = max(1, stats["total_processed"])
+        pending = stats["pending_reviews"]
+        self.card_total.set_value(format_number(stats["total_processed"]))
+        scope_name = (
+            "DEMO-DUN-01 (fictional)"
+            if supervisor_scope
+            else election.get("dun")
+        )
+        self.card_total.set_hint(f"Individual ballot ledger · {scope_name}")
+        self.card_valid.set_value(format_number(stats["valid"]))
+        self.card_valid.set_hint(f"{format_percent(stats['valid'] / total * 100)} of ledger ballots")
+        self.card_flagged.set_value(format_number(pending))
+        self.card_flagged.set_hint("Pending records in the individual ledger")
+        if pending:
+            self.status_note.setText(
+                f"{pending} ballot(s) need a decision before results can be treated as complete for {scope_name}."
+            )
+            self.primary_action.setText(f"Review {pending} flagged ballot(s)")
+            self._primary_target = "review"
+            self.secondary_action.setText("Import image")
+        else:
+            self.status_note.setText(f"No flagged ballots waiting for {scope_name}.")
+            self.primary_action.setText("Open vote results")
+            self._primary_target = "results"
+            self.secondary_action.setText("Import image")
 
-            if reviewed and reviewed["status"] == "Reviewed":
-
-                status = reviewed.get(
-                    "final_result",
-                    status
-                )
-
-                candidate = reviewed.get(
-                    "verified_candidate"
-                )
-
-                party = reviewed.get(
-                    "verified_party"
-                )
-
-                source = "Manual Review"
-
-            values = [
-                record["id"],
-                record["time"].strftime("%H:%M:%S"),
-                candidate or "-",
-                party or "-",
-                source,
-                status,
-            ]
-
-            for column, value in enumerate(values):
-
-                item = QTableWidgetItem(str(value))
-
-                self.table.setItem(
-                    row,
-                    column,
-                    item
-                )
-
-       
+        if aggregate_demo:
+            records = aggregate_demo["candidates"]
+            candidate_total = aggregate_demo["stats"]["valid"]
+            activity = aggregate_demo["activity"]
+            self.candidate_scope.setText(aggregate_demo["label"])
+            self.activity_scope.setText(
+                "Illustrative aggregate activity; separate from the individual ballot ledger."
+            )
+        else:
+            records = self.store.data["candidates"]
+            candidate_total = stats["valid"]
+            activity = self.store.data["activity"]
+            self.candidate_scope.setText(
+                "DEMO candidate totals from vote records; not official SPR data."
+                if supervisor_scope
+                else "Candidate totals derived from this location's individual vote records."
+            )
+            self.activity_scope.setText("Activity associated with this ballot processing session.")
+        self.candidate_list.set_records(records, candidate_total, limit=3, compact=True)
+        self._replace_chart(self.activity_holder, activity_chart(activity))
+        events = self.store.data.get("processing_events", [])[:6]
+        self.events_table.setVisible(bool(events))
+        self.events_empty.setVisible(not events)
+        self.events_table.setRowCount(len(events))
+        for index, event in enumerate(events):
+            activity = aligned_item(event.get("description") or "—")
+            officer_name = event.get("officer") or event.get("user") or ""
+            officer = aligned_item(officer_name or "Unavailable")
+            if not officer_name:
+                officer.setForeground(QColor("#64748B"))
+                officer.setToolTip("Officer name is not recorded for this event.")
+            when = aligned_item(event.get("time") or "—")
+            self.events_table.setItem(index, 0, activity)
+            self.events_table.setItem(index, 1, officer)
+            self.events_table.setItem(index, 2, when)
+        self.events_table.resizeRowsToContents()
