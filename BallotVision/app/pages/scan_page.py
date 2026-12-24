@@ -4,6 +4,7 @@ import threading
 import time
 from pathlib import Path
 
+from PySide6.QtWidgets import QScrollArea
 from PySide6.QtCore import QSize, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
@@ -44,6 +45,7 @@ from app.services.thread_cleanup import (
 )
 from app.widgets.components import Card, NoticeBar, SectionTitle, StatusBadge, aligned_item, style_data_table
 from app.widgets.ocr_panel import OcrDetailPanel, fields_from_inspection
+from app.widgets.ai_panel import AiClassificationPanel
 
 IMAGE_FILTER = "Ballot images (*.png *.jpg *.jpeg);;All files (*.*)"
 ALLOWED = {".png", ".jpg", ".jpeg"}
@@ -402,9 +404,33 @@ class ScanPage(QWidget):
         self._held_dialog = None
         self._awaiting_inspection_path = None
         self.setObjectName("pageBody")
-        root = QVBoxLayout(self)
+
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        scroll_area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        scroll_area.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+        )
+
+        content = QWidget()
+        content.setObjectName("pageBody")
+
+        root = QVBoxLayout(content)
         root.setContentsMargins(24, 12, 24, 16)
         root.setSpacing(10)
+
+        scroll_area.setWidget(content)
+        outer_layout.addWidget(scroll_area)
         root.addWidget(
             NoticeBar(
                 "Negeri and DUN are detected from each image. A vote is counted only when that location is reliable and exactly one clear mark matches the official candidate for that DUN.",
@@ -413,109 +439,205 @@ class ScanPage(QWidget):
         )
         workspace = QHBoxLayout()
         workspace.setSpacing(12)
-        workspace.setAlignment(Qt.AlignmentFlag.AlignTop)
-        import_card = self._build_import_card()
-        import_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        workspace.addWidget(import_card, 2, Qt.AlignmentFlag.AlignTop)
-        workspace.addWidget(self._build_preview_card(), 3)
+
+        # LEFT COLUMN
+        left_column = QVBoxLayout()
+        left_column.setSpacing(10)
+        left_column.addWidget(self._build_import_card())
+        left_column.addWidget(self._build_camera_card())
+        left_column.addStretch(1)
+
+        # MIDDLE COLUMN
+        middle_column = QVBoxLayout()
+        middle_column.setSpacing(10)
+        middle_column.addWidget(self._build_preview_card())
+
+        ai_card = Card()
+        self.ai_panel = AiClassificationPanel()
+        ai_card.layout.addWidget(self.ai_panel)
+        middle_column.addWidget(ai_card)
+        middle_column.addStretch(1)
+
+        # RIGHT COLUMN
+        right_column = QVBoxLayout()
+        right_column.setSpacing(10)
+
+        ocr_card = Card()
+        ocr_card.layout.addWidget(
+            SectionTitle("OCR Recognition", "Ballot inspection details")
+        )
+
+        
+
+        self.ocr_panel = OcrDetailPanel()
+        self.ocr_panel.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Minimum
+        )
+        ocr_card.layout.addWidget(self.ocr_panel)
+
+        right_column.addWidget(ocr_card)
+        right_column.addStretch(1)
+
+        workspace.addLayout(left_column, 28)
+        workspace.addLayout(middle_column, 40)
+        workspace.addLayout(right_column, 32)
+
         root.addLayout(workspace, 1)
-        root.addWidget(self._build_camera_card())
 
     def _build_import_card(self) -> Card:
         card = Card()
+
         card.layout.addWidget(
             SectionTitle(
                 "Import ballot images",
                 "Upload Image accepts one or more files. Upload Folder imports the images in a folder.",
             )
         )
-        self.import_status = StatusBadge("No image selected", "neutral")
-        card.layout.addWidget(self.import_status, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self.import_status = StatusBadge(
+            "No image selected", "neutral"
+        )
+        card.layout.addWidget(
+            self.import_status, 0, Qt.AlignmentFlag.AlignLeft
+        )
+
         hint = QLabel(
             "PNG, JPG, or JPEG. Unsupported files stay in the batch as failed and do not stop the others."
         )
         hint.setObjectName("mutedLabel")
         hint.setWordWrap(True)
         card.layout.addWidget(hint)
+
         upload_row = QHBoxLayout()
         upload_row.setSpacing(8)
+
         upload_image = QPushButton("Upload Image")
         upload_image.setObjectName("primaryButton")
         upload_image.clicked.connect(self._choose_files)
+
         upload_folder = QPushButton("Upload Folder")
         upload_folder.clicked.connect(self._choose_folder)
+
         upload_row.addWidget(upload_image)
         upload_row.addWidget(upload_folder)
         upload_row.addStretch(1)
+
         self._import_buttons = (upload_image, upload_folder)
         card.layout.addLayout(upload_row)
+
         self.batch_summary = QLabel("No batch yet")
         self.batch_summary.setObjectName("batchSummary")
         self.batch_summary.setWordWrap(True)
         card.layout.addWidget(self.batch_summary)
+
         self.retry_failed_btn = QPushButton("Retry failed")
         self.retry_failed_btn.setVisible(False)
         self.retry_failed_btn.clicked.connect(self._retry_failed)
+
         self.cancel_batch_btn = QPushButton("Cancel batch")
         self.cancel_batch_btn.setVisible(False)
         self.cancel_batch_btn.clicked.connect(self._cancel_batch)
-        card.layout.addWidget(self.retry_failed_btn, 0, Qt.AlignmentFlag.AlignLeft)
-        card.layout.addWidget(self.cancel_batch_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        card.layout.addWidget(
+            self.retry_failed_btn, 0, Qt.AlignmentFlag.AlignLeft
+        )
+        card.layout.addWidget(
+            self.cancel_batch_btn, 0, Qt.AlignmentFlag.AlignLeft
+        )
+
         self.last_import = QLabel("Last import: none")
         self.last_import.setObjectName("hintLabel")
         self.last_import.setWordWrap(True)
         card.layout.addWidget(self.last_import)
+
         self.review_now = QPushButton("Open review queue")
         self.review_now.setVisible(False)
-        self.review_now.clicked.connect(lambda: self.navigate.emit("review"))
-        card.layout.addWidget(self.review_now, 0, Qt.AlignmentFlag.AlignLeft)
+        self.review_now.clicked.connect(
+            lambda: self.navigate.emit("review")
+        )
+        card.layout.addWidget(
+            self.review_now, 0, Qt.AlignmentFlag.AlignLeft
+        )
+
+        
+
         return card
 
     def _build_preview_card(self) -> Card:
         card = Card()
+
         card.layout.addWidget(
-            SectionTitle("Ballot preview", "Select a row to see that file. Each image is processed on its own.")
+            SectionTitle(
+                "Ballot preview",
+                "Select a row to see that file. Each image is processed on its own."
+            )
         )
+
         self.batch_table = QTableWidget(0, 4)
         self.batch_table.setObjectName("batchTable")
-        self.batch_table.setHorizontalHeaderLabels(["Filename", "Status", "OCR", "Result"])
+        self.batch_table.setHorizontalHeaderLabels(
+            ["Filename", "Status", "OCR", "Result"]
+        )
+
         style_data_table(self.batch_table)
+
         header = self.batch_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        header.setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+        header.setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents
+        )
+        header.setSectionResizeMode(
+            3, QHeaderView.ResizeMode.Stretch
+        )
+
         self.batch_table.setMinimumHeight(132)
         self.batch_table.setMaximumHeight(220)
-        self.batch_table.itemSelectionChanged.connect(self._on_batch_select)
+        self.batch_table.itemSelectionChanged.connect(
+            self._on_batch_select
+        )
         self.batch_table.setVisible(False)
         card.layout.addWidget(self.batch_table)
+
         self.page_preview = QLabel("No image selected")
         self.page_preview.setObjectName("previewFrame")
-        self.page_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_preview.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
+        )
         self.page_preview.setWordWrap(True)
-        self.page_preview.setMinimumHeight(120)
-        self.page_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.page_preview.setMinimumHeight(200)
+        self.page_preview.setMaximumHeight(240)
+        self.page_preview.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred
+        )
         card.layout.addWidget(self.page_preview, 1)
+
         details_caption = QLabel("File details")
         details_caption.setObjectName("fieldCaption")
         card.layout.addWidget(details_caption)
+
         self.preview_notes = QLabel(
             "No file is open. Use Upload Image for one or more files, or Upload Folder for a directory."
         )
         self.preview_notes.setObjectName("mutedLabel")
         self.preview_notes.setWordWrap(True)
         card.layout.addWidget(self.preview_notes)
-        self.ocr_panel = OcrDetailPanel()
-        card.layout.addWidget(self.ocr_panel)
-        return card
 
+        
+
+        return card
     def _build_camera_card(self) -> Card:
         card = Card()
         card.layout.addWidget(
             SectionTitle("AI camera / live capture", "Not available in this prototype")
         )
-        body = QHBoxLayout()
+        body = QVBoxLayout()        
         body.setSpacing(12)
         self.camera_preview = QLabel("Camera not connected\n\nNo live footage is shown here.")
         self.camera_preview.setObjectName("cameraPreview")
@@ -543,6 +665,8 @@ class ScanPage(QWidget):
         return card
 
     def _show_file_preview(self, path: str, outcome: str) -> None:
+        self.ai_panel.set_image(path)
+
         pixmap = QPixmap(path)
         name = Path(path).name
         if pixmap.isNull():
@@ -552,7 +676,7 @@ class ScanPage(QWidget):
         else:
             self.page_preview.setText("")
             scaled = pixmap.scaled(
-                QSize(640, 360),
+                QSize(640, 200),
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
@@ -914,6 +1038,7 @@ class ScanPage(QWidget):
             self.ocr_panel.load(row["path"], row)
 
     def _show_batch_preview(self, path: str, detail: str) -> None:
+        self.ai_panel.set_image(path)
         file_path = Path(path)
         pixmap = QPixmap(str(file_path)) if file_path.is_file() else QPixmap()
         if pixmap.isNull():

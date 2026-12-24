@@ -132,6 +132,17 @@ class BallotClassifier:
             int(bottom * scale_y)
         ))
 
+        return self.classify_crop(crop)
+
+
+    # ======================================
+    # CLASSIFY PRE-CROPPED VOTING BOX
+    # ======================================
+
+    def classify_crop(self, crop):
+
+        crop = crop.convert("RGB")
+
         tensor = self.transform(crop).unsqueeze(0)
 
         tensor = tensor.to(self.device)

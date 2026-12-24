@@ -17,3 +17,9 @@ __pycache__/
 !/BallotVision/dataset/images/
 /BallotVision/dataset/images/*
 !/BallotVision/dataset/images/01_empty_all_boxes.png
+
+# BallotVision V3 generated dataset
+/BallotVision/dataset_v3/
+
+# Temporary AI debugging files
+/BallotVision/debug_crops/
